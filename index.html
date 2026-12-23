@@ -312,7 +312,7 @@
     }
   }
 
-  // 发送音频给 Gemini 进行听写 + 发音打分（已做 mimeType 清洗、JSON 容错及 history 瘦身）
+  // 发送音频给 Gemini 进行听写 + 发音打分（含精准 JSON 提取、mimeType 清洗、history 瘦身）
   async function sendAudioToGemini(base64Audio, mimeType, audioUrl) {
     if (!apiKey) {
       alert('请先点击右上角「设置」填入你的 Gemini API Key');
@@ -343,7 +343,7 @@ ${mode === 'stage' ? `当前是闯关模式，关卡：${lv.title}，任务目�
     ];
 
     try {
-      const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){modelName}:generateContent?key=${apiKey}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -356,8 +356,13 @@ ${mode === 'stage' ? `当前是闯关模式，关卡：${lv.title}，任务目�
       const data = await res.json();
       if (data.error) throw new Error(data.error.message);
 
-      const rawText = data.candidates[0].content.parts[0].text.replace(/```json|```/g, '').trim();
-      const result = JSON.parse(rawText);
+      const fullText = data.candidates[0].content.parts[0].text;
+      // 精准提取第一个 { 到最后一个 } 之间的纯 JSON，忽略前后任何多余文字或标记
+      const jsonMatch = fullText.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        throw new Error("AI 返回格式不含 JSON：" + fullText.slice(0, 80));
+      }
+      const result = JSON.parse(jsonMatch[0]);
 
       // 只替换气泡里的文字部分，保留上方的“▶️ 回放我的录音”按钮
       const userTranscripts = document.querySelectorAll('.msg.user .user-transcript');
