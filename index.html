@@ -62,4 +62,371 @@
 
 <div class="tabs">
   <div class="tab active" id="tab-stage" onclick="switchMode('stage')">🎯 闯关模式</div>
-  <div class="tab" id="tab-
+  <div class="tab" id="tab-practice" onclick="switchMode('practice')">💬 自由练习</div>
+</div>
+
+<div id="level-bar">
+  <div class="level-pills" id="level-pills"></div>
+  <div id="level-desc" style="color:#1e40af; font-weight:500;"></div>
+</div>
+
+<div id="chat-box"></div>
+
+<footer>
+  <button id="mic-btn" onclick="toggleMic()" title="点击录音，再点停止并评分">🎤</button>
+  <div id="mic-hint">点击开始说话，再点一次结束评分</div>
+</footer>
+
+<!-- 设置弹窗 -->
+<div class="modal-bg" id="settings-modal">
+  <div class="modal">
+    <h2>API 设置（仅保存在本机）</h2>
+    <div>
+      <label style="font-size:12px;color:#4b5563;">Gemini API Key：</label>
+      <input id="api-key-input" type="password" placeholder="粘贴 AIza... 开头的密钥" />
+    </div>
+    <div>
+      <label style="font-size:12px;color:#4b5563;">模型选择（免费额度推荐 Flash）：</label>
+      <select id="model-select">
+        <option value="gemini-2.5-flash">gemini-2.5-flash（推荐，支持音频评分）</option>
+        <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+      </select>
+    </div>
+    <div style="font-size:12px;color:#6b7280;">
+      提示：API Key 仅保存在你的手机浏览器 localStorage 中，不会上传到任何第三方服务器。
+    </div>
+    <div class="modal-actions">
+      <button class="btn-sec" onclick="resetProgress()">重置进度</button>
+      <button class="btn-sec" onclick="closeSettings()">取消</button>
+      <button class="btn-primary" onclick="saveSettings()">保存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const LEVELS = [
+    {
+      id: 1, title: "Lv.1 早晨送娃",
+      task: "用简单英文告诉外教：你早上几点起床、送女儿去幼儿园。",
+      opening: "Good morning! What time do you usually get up and take your daughter to kindergarten?"
+    },
+    {
+      id: 2, title: "Lv.2 我的工作",
+      task: "向朋友介绍你是一名3D动画师，平时用 Blender 工作，以及你的上班时间。",
+      opening: "Hi! What kind of job do you do? And what are your working hours?"
+    },
+    {
+      id: 3, title: "Lv.3 通勤与电影",
+      task: "用过去式或一般现在时说说你平时怎么通勤，或者最近看过的一部电影。",
+      opening: "How do you usually go to work? And do you like watching movies on weekends?"
+    },
+    {
+      id: 4, title: "Lv.4 雅思Part 1模拟",
+      task: "用至少2句完整的话回答：你平时怎么学英语，为什么想考雅思？",
+      opening: "In our IELTS practice today, tell me: how do you usually study English in your free time?"
+    }
+  ];
+
+  let mode = 'stage';
+  let currentLevelIdx = 0;
+  let unlockedLevel = parseInt(localStorage.getItem('unlockedLevel') || '1', 10);
+  let apiKey = localStorage.getItem('geminiApiKey') || '';
+  let modelName = localStorage.getItem('geminiModel') || 'gemini-2.5-flash';
+  let history = [];
+  let isRecording = false;
+  let mediaRecorder = null;
+  let audioChunks = [];
+  let currentPlayingAudio = null;
+
+  function init() {
+    renderLevels();
+    startSession();
+    if (!apiKey) {
+      openSettings();
+    }
+  }
+
+  function switchMode(newMode) {
+    mode = newMode;
+    document.getElementById('tab-stage').classList.toggle('active', mode === 'stage');
+    document.getElementById('tab-practice').classList.toggle('active', mode === 'practice');
+    document.getElementById('level-bar').style.display = mode === 'stage' ? 'flex' : 'none';
+    startSession();
+  }
+
+  function renderLevels() {
+    const pills = document.getElementById('level-pills');
+    pills.innerHTML = '';
+    LEVELS.forEach((lv, idx) => {
+      const btn = document.createElement('button');
+      const isLocked = lv.id > unlockedLevel;
+      btn.className = 'pill' + (idx === currentLevelIdx ? ' active' : '') + (isLocked ? ' locked' : '');
+      btn.innerText = (isLocked ? '🔒 ' : (lv.id < unlockedLevel ? '✅ ' : '')) + lv.title;
+      btn.onclick = () => {
+        if (isLocked) return alert('请先完成上一关的任务再解锁哦！');
+        currentLevelIdx = idx;
+        renderLevels();
+        startSession();
+      };
+      pills.appendChild(btn);
+    });
+    document.getElementById('level-desc').innerText = '🎯 本关任务：' + LEVELS[currentLevelIdx].task;
+  }
+
+  function startSession() {
+    history = [];
+    const box = document.getElementById('chat-box');
+    box.innerHTML = '';
+    if (mode === 'stage') {
+      const lv = LEVELS[currentLevelIdx];
+      appendAIMessage(lv.opening, '准备好了吗？点击下方麦克风录音回答，说完再点一次即可评分！', '', '', '', '');
+    } else {
+      appendAIMessage(
+        "Hello! This is free practice mode. Tell me anything about your day!",
+        "自由练习模式：点击麦克风录音，AI 会为你发音打分、纠错并提供雅思 6.5 升级表达。",
+        "", "", "", ""
+      );
+    }
+  }
+
+  function playUserAudio(url, btn) {
+    if (currentPlayingAudio) {
+      currentPlayingAudio.pause();
+      currentPlayingAudio = null;
+    }
+    const audio = new Audio(url);
+    currentPlayingAudio = audio;
+    const oldText = btn.innerText;
+    btn.innerText = '🔊 播放中...';
+    audio.onended = () => { btn.innerText = oldText; currentPlayingAudio = null; };
+    audio.onerror = () => { btn.innerText = '⚠️ 无法播放'; currentPlayingAudio = null; };
+    audio.play();
+  }
+
+  function appendUserMessage(text, audioUrl) {
+    const box = document.getElementById('chat-box');
+    const div = document.createElement('div');
+    div.className = 'msg user';
+
+    if (audioUrl) {
+      const btn = document.createElement('button');
+      btn.className = 'user-play-btn';
+      btn.innerText = '▶️ 回放我的录音';
+      btn.onclick = () => playUserAudio(audioUrl, btn);
+      div.appendChild(btn);
+
+      const textSpan = document.createElement('div');
+      textSpan.className = 'user-transcript';
+      textSpan.innerText = text;
+      div.appendChild(textSpan);
+    } else {
+      div.innerText = text;
+    }
+
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function appendAIMessage(en, zh, fix, better, score, tips) {
+    const box = document.getElementById('chat-box');
+    const div = document.createElement('div');
+    div.className = 'msg ai';
+    const safeEn = en.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+    let html = `<div class="ai-en">${en} <button class="play-btn" onclick="speakText('${safeEn}')">🔊 跟读</button></div>`;
+    if (zh) html += `<div class="ai-zh">${zh}</div>`;
+    if (score !== undefined && score !== null && score !== '') {
+      html += `<div class="ai-box score-box">
+        <span class="score-badge">🎙️ 发音准确度：${score} / 100 分</span>
+        ${tips ? `<span>${tips}</span>` : ''}
+      </div>`;
+    }
+    if (fix) html += `<div class="ai-box fix-box"><strong>语法小提醒：</strong>${fix}</div>`;
+    if (better) {
+      const safeBetter = better.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+      html += `<div class="ai-box better-box"><strong>雅思6.5升级表达：</strong>${better} <button class="play-btn" onclick="speakText('${safeBetter}')">🔊</button></div>`;
+    }
+    div.innerHTML = html;
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function appendPassBanner() {
+    const box = document.getElementById('chat-box');
+    const div = document.createElement('div');
+    div.className = 'pass-banner';
+    div.innerText = '🎉 恭喜通关！下一关已解锁，可以点击上方标签继续挑战！';
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result.split(',')[1]);
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  // 点击麦克风：录音 -> 再点一下立刻停止并发送音频给 Gemini 评分
+  async function toggleMic() {
+    const btn = document.getElementById('mic-btn');
+    const hint = document.getElementById('mic-hint');
+
+    if (isRecording && mediaRecorder) {
+      isRecording = false;
+      btn.classList.remove('recording');
+      hint.innerText = '正在分析发音并打分...';
+      mediaRecorder.stop();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+      mediaRecorder = new MediaRecorder(stream, { mimeType });
+      audioChunks = [];
+
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data.size > 0) audioChunks.push(e.data);
+      };
+
+      mediaRecorder.onstop = async () => {
+        stream.getTracks().forEach(track => track.stop());
+        const audioBlob = new Blob(audioChunks, { type: mimeType });
+        if (audioBlob.size === 0) {
+          hint.innerText = '点击开始说话，再点一次结束评分';
+          return alert('录音时间太短，没有录到声音，请重新说一次。');
+        }
+        const audioUrl = URL.createObjectURL(audioBlob);
+        const base64Audio = await blobToBase64(audioBlob);
+        await sendAudioToGemini(base64Audio, mimeType, audioUrl);
+        hint.innerText = '点击开始说话，再点一次结束评分';
+      };
+
+      mediaRecorder.start();
+      isRecording = true;
+      btn.classList.add('recording');
+      hint.innerText = '正在录音...说完再点一下结束';
+    } catch (err) {
+      alert('无法开启麦克风，请在手机浏览器设置中允许麦克风权限。');
+    }
+  }
+
+  // 发送音频给 Gemini 进行听写 + 发音打分（已做 mimeType 清洗、JSON 容错及 history 瘦身）
+  async function sendAudioToGemini(base64Audio, mimeType, audioUrl) {
+    if (!apiKey) {
+      alert('请先点击右上角「设置」填入你的 Gemini API Key');
+      return openSettings();
+    }
+    appendUserMessage('正在评估发音...', audioUrl);
+
+    const lv = LEVELS[currentLevelIdx];
+    const systemPrompt = `你是一位耐心、专业、幽默的雅思G类口语外教。学生目前是初中英语水平，目标1.5年内考到雅思6.5分。
+请仔细听学生的英文录音，完成听写、发音准确度打分（0-100分，按初中基础鼓励为主但真实客观）、语法纠错和雅思升级表达。
+${mode === 'stage' ? `当前是闯关模式，关卡：${lv.title}，任务目标：${lv.task}。` : '当前是自由练习模式。'}
+请严格用纯JSON格式返回（不要包含\`\`\`json标记）：
+{
+  "transcript": "听写出学生实际说的英文内容",
+  "pronunciation_score": 0到100的整数,
+  "pronunciation_tips": "用简单中文指出1-2个读得不准的单词/音素，或表扬读得好的地方",
+  "reply": "简短自然的英文回复（不超过2句，用词在初中到高中基础水平）",
+  "chinese_hint": "reply的中文翻译",
+  "grammar_fix": "用简单中文指出学生刚才这句话的语法问题（若无错误填'表达很棒，没有明显错误！'）",
+  "better_way": "一句更地道、接近雅思6.0-6.5分但学生能看懂的英文升级表达",
+  "pass": ${mode === 'stage' ? 'true或false（判断学生是否基本完成当前关卡任务）' : 'false'}
+}`;
+
+    const cleanMime = (mimeType || 'audio/webm').split(';')[0];
+    const userParts = [
+      { text: "请听我的这段英文发音，按要求听写、打分并回复。" },
+      { inlineData: { mimeType: cleanMime, data: base64Audio } }
+    ];
+
+    try {
+      const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){modelName}:generateContent?key=${apiKey}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [...history, { role: 'user', parts: userParts }],
+          generationConfig: { responseMimeType: "application/json" }
+        })
+      });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error.message);
+
+      const rawText = data.candidates[0].content.parts[0].text.replace(/```json|```/g, '').trim();
+      const result = JSON.parse(rawText);
+
+      // 只替换气泡里的文字部分，保留上方的“▶️ 回放我的录音”按钮
+      const userTranscripts = document.querySelectorAll('.msg.user .user-transcript');
+      if (userTranscripts.length > 0) {
+        userTranscripts[userTranscripts.length - 1].innerText = `"${result.transcript || '(未听清)'}"`;
+      }
+
+      // history 只存纯文字，避免音频堆积导致请求过大
+      history.push({ role: 'user', parts: [{ text: result.transcript || 'spoken audio' }] });
+      history.push({ role: 'model', parts: [{ text: result.reply }] });
+
+      appendAIMessage(
+        result.reply,
+        result.chinese_hint,
+        result.grammar_fix,
+        result.better_way,
+        result.pronunciation_score,
+        result.pronunciation_tips
+      );
+      speakText(result.reply);
+
+      if (mode === 'stage' && result.pass) {
+        if (lv.id === unlockedLevel && unlockedLevel < LEVELS.length) {
+          unlockedLevel++;
+          localStorage.setItem('unlockedLevel', unlockedLevel);
+          renderLevels();
+        }
+        appendPassBanner();
+      }
+    } catch (err) {
+      appendAIMessage("Sorry, audio analysis failed.", "音频分析失败：" + err.message, "", "", "", "");
+    }
+  }
+
+  function speakText(text) {
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'en-US';
+    utter.rate = 0.9;
+    window.speechSynthesis.speak(utter);
+  }
+
+  function openSettings() {
+    document.getElementById('api-key-input').value = apiKey;
+    document.getElementById('model-select').value = modelName;
+    document.getElementById('settings-modal').style.display = 'flex';
+  }
+  function closeSettings() { document.getElementById('settings-modal').style.display = 'none'; }
+  function saveSettings() {
+    apiKey = document.getElementById('api-key-input').value.trim();
+    modelName = document.getElementById('model-select').value;
+    localStorage.setItem('geminiApiKey', apiKey);
+    localStorage.setItem('geminiModel', modelName);
+    closeSettings();
+  }
+  function resetProgress() {
+    if (confirm('确定要重置闯关进度吗？')) {
+      unlockedLevel = 1;
+      currentLevelIdx = 0;
+      localStorage.setItem('unlockedLevel', '1');
+      renderLevels();
+      startSession();
+      closeSettings();
+    }
+  }
+
+  init();
+</script>
+<script>if ('serviceWorker' in navigator) { navigator.serviceWorker.register('./sw.js'); }</script>
+</body>
+</html>
